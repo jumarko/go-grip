@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"fmt"
 	"html"
+	"regexp"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -16,7 +17,8 @@ import (
 // found is true only when:
 //   - src starts with exactly "---\n" or "---\r\n" at byte offset 0
 //   - a closing "---" appears on its own line before EOF
-//   - the bytes between the delimiters parse as valid YAML
+//   - the bytes between the delimiters parse as valid YAML, or every line is
+//     a plain "key: value" pair (see parse)
 //
 // When found is false, bodyBytes == src (full content unchanged, no copy).
 // When found is true, bodyBytes is the content after the closing delimiter line.
@@ -66,21 +68,52 @@ func Extract(src []byte) (fm []byte, body []byte, found bool) {
 
 	fmBytes := rest[:closeStart]
 
-	// Validate that fmBytes is parseable YAML
-	var v interface{}
-	if err := yaml.Unmarshal(fmBytes, &v); err != nil {
+	if _, err := parse(fmBytes); err != nil {
 		return nil, src, false
 	}
 
 	return fmBytes, rest[closeEnd:], true
 }
 
+var plainPair = regexp.MustCompile(`^([A-Za-z_][\w-]*):(?:\s+(.*))?$`)
+
+// parse parses fm as YAML. Cursor rules (.mdc) often have values that are not
+// valid YAML, such as "globs: **/*.go" or "description: Go: style guide". When
+// YAML parsing fails and every non-blank line is a "key: value" pair, parse
+// returns those pairs with their values as plain strings.
+func parse(fm []byte) (yaml.Node, error) {
+	var doc yaml.Node
+	// Decode into a value too: it reports errors that a yaml.Node accepts.
+	var v interface{}
+	yamlErr := yaml.Unmarshal(fm, &v)
+	if yamlErr == nil {
+		err := yaml.Unmarshal(fm, &doc)
+		return doc, err
+	}
+
+	mapping := &yaml.Node{Kind: yaml.MappingNode}
+	for _, line := range strings.Split(string(fm), "\n") {
+		line = strings.TrimRight(line, " \t\r")
+		if line == "" {
+			continue
+		}
+		pair := plainPair.FindStringSubmatch(line)
+		if pair == nil {
+			return yaml.Node{}, yamlErr
+		}
+		mapping.Content = append(mapping.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Value: pair[1]},
+			&yaml.Node{Kind: yaml.ScalarNode, Value: pair[2]})
+	}
+	return yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{mapping}}, nil
+}
+
 // RenderTable renders parsed YAML frontmatter bytes as an HTML table.
 // Top-level keys appear in document order. Nested values are rendered as their
 // string representation. All values are HTML-escaped.
 func RenderTable(fm []byte) ([]byte, error) {
-	var doc yaml.Node
-	if err := yaml.Unmarshal(fm, &doc); err != nil {
+	doc, err := parse(fm)
+	if err != nil {
 		return nil, err
 	}
 

@@ -236,3 +236,37 @@ func TestRenderTable_SingleKey(t *testing.T) {
 		t.Errorf("single key/value not rendered correctly: %s", s)
 	}
 }
+
+// ---------- Plain "key: value" fallback ----------
+
+func TestPlainPairs_CursorRule(t *testing.T) {
+	src := []byte("---\ndescription: Go: style guide\nglobs: **/*.go, **/*.mod\nempty:\nalwaysApply: false\n---\n# Body\n")
+	fm, body, ok := frontmatter.Extract(src)
+	if !ok {
+		t.Fatal("expected frontmatter to be found")
+	}
+	if string(body) != "# Body\n" {
+		t.Errorf("unexpected body: %q", body)
+	}
+	table, err := frontmatter.RenderTable(fm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"<th>description</th><td>Go: style guide</td>",
+		"<th>globs</th><td>**/*.go, **/*.mod</td>",
+		"<th>empty</th><td></td>",
+		"<th>alwaysApply</th><td>false</td>",
+	} {
+		if !strings.Contains(string(table), want) {
+			t.Errorf("table missing %q, got: %s", want, table)
+		}
+	}
+}
+
+func TestPlainPairs_RejectsOtherText(t *testing.T) {
+	src := []byte("---\nglobs: **/*.go\nJust a sentence.\n---\n")
+	if _, _, ok := frontmatter.Extract(src); ok {
+		t.Fatal("should not extract text that is not key: value pairs")
+	}
+}
